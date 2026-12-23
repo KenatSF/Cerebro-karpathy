@@ -1,0 +1,4 @@
+* text=auto eol=lf
+raw/** -text
+wiki/log.md merge=union
+wiki/index.md merge=union
