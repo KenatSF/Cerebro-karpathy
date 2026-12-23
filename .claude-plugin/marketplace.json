@@ -1,0 +1,14 @@
+{
+  "name": "cerebro-karpathy",
+  "owner": {
+    "name": "KenatSF"
+  },
+  "description": "Una memoria en markdown, privada y compartida entre todos tus proyectos",
+  "plugins": [
+    {
+      "name": "cerebro",
+      "source": "./plugins/cerebro",
+      "description": "Consulta y alimenta un cerebro privado en markdown desde cualquier proyecto, con respuestas de tamaño limitado para gastar pocos tokens."
+    }
+  ]
+}

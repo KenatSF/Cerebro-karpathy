@@ -1,0 +1,9 @@
+{
+  "name": "cerebro",
+  "description": "Consulta y alimenta un cerebro privado en markdown desde cualquier proyecto, con respuestas de tamaño limitado para gastar pocos tokens.",
+  "author": {
+    "name": "KenatSF"
+  },
+  "repository": "https://github.com/KenatSF/Cerebro-karpathy",
+  "license": "MIT"
+}
