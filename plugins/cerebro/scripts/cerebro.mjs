@@ -397,6 +397,8 @@ function escribir(ruta, contenido) {
   renameSync(temporal, ruta);
 }
 
+const configurarMaquina = (cambios) => escribir(configMaquina(), `${JSON.stringify({ ...leerJson(configMaquina()), ...cambios })}\n`);
+
 function escribirNuevo(dir, base, extension, contenido) {
   for (let n = 1; ; n++) {
     const ruta = `${base}${n > 1 ? `-${n}` : ''}${extension}`;
@@ -626,7 +628,7 @@ async function veredictos(dir) {
 }
 
 async function exigirPrivado(dir) {
-  const confirmado = leerJson(join(dir, MARCADOR))?.remotoPrivado;
+  const confirmado = leerJson(configMaquina())?.remotoPrivado;
   const idConfirmado = confirmado && clasificarUrl(confirmado).id;
   const dudoso = (await veredictos(dir)).find((r) => r.veredicto === 'desconocido' && r.id !== idConfirmado);
   if (dudoso) {
@@ -724,7 +726,7 @@ async function iniciar(_, [carpeta], { remoto }) {
     throw new Fallo(USO, `El cerebro ya usa el remoto ${sinCredenciales(actual)}. No se cambió.`);
   }
   if (!terminado) copiarPlantillas(dir);
-  escribir(configMaquina(), `${JSON.stringify({ directorio: dir })}\n`);
+  configurarMaquina({ directorio: dir });
   if (!terminado) return `Cerebro creado en ${dir}. ${await conCandado(dir, () => guardar(dir, 'iniciar', 'cerebro creado'))}`;
   return `Cerebro enlazado en ${dir}.${url ? ` ${await conCandado(dir, () => sincronizar(dir))}` : ''}`;
 }
@@ -820,11 +822,8 @@ async function confirmarPrivado(dir) {
   const remotos = (await veredictos(dir)).filter((r) => r.tipo !== 'local');
   if (!remotos.length) throw new Fallo(USO, 'No hay un remoto que confirmar.');
   const { id } = remotos.find((r) => r.veredicto === 'desconocido') ?? remotos[0];
-  const marcador = join(dir, MARCADOR);
-  escribir(marcador, `${JSON.stringify({ ...leerJson(marcador), remotoPrivado: id }, null, 2)}\n`);
-  git(dir, 'add', '--', MARCADOR);
-  if (!gitPuede(dir, 'diff', '--cached', '--quiet', '--', MARCADOR)) git(dir, 'commit', '-q', '-m', 'confirmar-privado', '--', MARCADOR);
-  return `${id} queda confirmado como privado.`;
+  configurarMaquina({ remotoPrivado: id });
+  return `${id} queda confirmado como privado en esta máquina.`;
 }
 
 function estado(dir) {
