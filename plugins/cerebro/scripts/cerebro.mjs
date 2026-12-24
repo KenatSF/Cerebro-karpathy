@@ -21,6 +21,7 @@ const PAGINA_LARGA = 8000;
 const DIAS_VIGENTE = 180;
 const MAX_TEXTO = 5 * 1024 * 1024;
 const MAX_FUENTE = 50 * 1024 * 1024;
+const MAX_HALLAZGOS = 100;
 const CANDADO_VIEJO = 10 * 60 * 1000;
 
 const USO = 2, SECRETO = 3, GIT = 4, PRIVACIDAD = 5;
@@ -81,7 +82,7 @@ function conCabecera(datos, texto) {
 function marcarCodigo(lineas) {
   let cerca = null;
   return lineas.map((linea) => {
-    const marca = linea.match(/^ {0,3}(`{3,}(?!.*`)|~{3,})(.*)$/);
+    const marca = linea.match(/^ {0,3}(`{3,}(?!`)(?!.*`)|~{3,})(.*)$/);
     if (!cerca) {
       cerca = marca?.[1] ?? null;
       return Boolean(marca);
@@ -97,7 +98,7 @@ export function dividir(cuerpo) {
   const secciones = [{ titulo: '', slug: 'intro', lineas: [] }];
   const usados = new Set(['intro']);
   lineas.forEach((linea, i) => {
-    const titulo = !codigo[i] && linea.match(/^##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/)?.[1];
+    const titulo = !codigo[i] && linea.trimEnd().match(/^##[ \t]+(\S.*)$/)?.[1].replace(/(?<=[ \t])#+$/, '').trimEnd();
     if (!titulo) return secciones.at(-1).lineas.push(linea);
     const base = slug(titulo) || 'seccion';
     let unico = base;
@@ -240,8 +241,8 @@ function decodificar(url) {
 function enlaces(pagina, archivos, resolverNombre) {
   const lineas = pagina.cuerpo.split(/\r?\n/);
   const codigo = marcarCodigo(lineas);
-  const prosa = lineas.filter((_, i) => !codigo[i]).join('\n').replace(/(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g, '');
-  const relativos = [...prosa.matchAll(/\]\(\s*(?:<([^>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))/g)]
+  const prosa = lineas.filter((_, i) => !codigo[i]).join('\n').replace(/(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g, '');
+  const relativos = [...prosa.matchAll(/\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))/g)]
     .map((m) => m[1] ?? m[2])
     .filter((url) => !/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(url))
     .map((url) => {
@@ -250,7 +251,7 @@ function enlaces(pagina, archivos, resolverNombre) {
       const carpeta = destino.replace(/\/?$/, '/');
       return { texto: url, destino: archivos.find((a) => a === destino || a.startsWith(carpeta)) };
     });
-  const wiki = [...prosa.matchAll(/\[\[([^\]|#\n\\]+)[^\]\n]*\]\]/g)].map((m) => ({ texto: m[0], destino: resolverNombre(m[1].trim()) }));
+  const wiki = [...prosa.matchAll(/\[\[([^[\]|#\n\\]+)(?:[|#\\][^[\]\n]*)?\]\]/g)].map((m) => ({ texto: m[0], destino: resolverNombre(m[1].trim()) }));
   return [...relativos, ...wiki];
 }
 
@@ -314,17 +315,17 @@ const PATRONES = [
   ['clave de AWS', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g],
   ['token de GitHub', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})/g],
   ['clave de Anthropic', /\bsk-ant-[\w-]{20,}/g],
-  ['clave de OpenAI', /\bsk-(?=[\w-]*\d)[\w-]{20,}/g],
+  ['clave de OpenAI', /\bsk-(?=[\w-]{0,200}\d)[\w-]{20,}/g],
   ['clave de Google', /\b(?:AIza[\w-]{35}|GOCSPX-[\w-]{20,})/g],
   ['clave de Slack', /\bxox[a-z]-[\w-]{10,}|hooks\.slack\.com\/services\/[\w/]{20,}/g],
   ['clave de Stripe', /\b(?:[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{24,})/g],
-  ['JWT', /\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}/g],
+  ['JWT', /(?<![\w-])eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}/g],
   [
     'contraseña o token',
-    /(?:password|passwd|contrase(?:ñ|n\u0303?)a|api[_-]?key|secret|token)[\w-]*["'`* \t]*(?:=>|[:=])["'`* \t]*(?<valor>[^\s"'`]{12,})/gi,
+    /(?:password|passwd|contrase(?:ñ|n\u0303?)a|api[_-]?key|secret|token)[\w-]{0,40}["'`* \t]*(?:=>|[:=])["'`* \t]*(?<valor>[^\s"'`]{12,})/gi,
     (v) => /\p{L}/u.test(v) && /\d/.test(v),
   ],
-  ['contraseña en una URL', /\b[a-z][\w+.-]*:\/\/[^\s\/:@]*:(?<valor>[^\s\/@]{6,})(?=@)/gi],
+  ['contraseña en una URL', /\b[a-z][\w+.-]{0,20}:\/\/[^\s\/:@]*:(?<valor>[^\s\/@]{6,})(?=@)/gi],
   // Las tarjetas empiezan de 2 a 6; así un identificador de tiempo en milisegundos no cuenta.
   ['tarjeta', /(?<![\w.-])(?=[2-6])(?:\d{13,16}|\d{4}([ -])\d{4}\1\d{4}\1\d{1,4}|\d{4}([ -])\d{6}\2\d{5})(?![\w-])/g, esTarjeta],
   ['CLABE', /(?<![\w.-])\d{3}([ -]?)\d{3}\1\d{11}\1\d(?![\w-])/g, esClabe],
@@ -332,19 +333,28 @@ const PATRONES = [
 
 export function buscarSecretos(texto, permitidos = new Set()) {
   const hallazgos = [];
+  let nuevos = 0;
   for (const [tipo, patron, esValido = () => true] of PATRONES) {
     for (const m of texto.matchAll(patron)) {
+      if (nuevos === MAX_HALLAZGOS) break;
       const valor = m.groups?.valor ?? m[0];
       const inicio = m.index + m[0].length - valor.length;
       const fin = inicio + valor.length;
       if (esHueco(valor) || !esValido(valor) || hallazgos.some((h) => inicio < h.fin && fin > h.inicio)) continue;
-      hallazgos.push({ tipo, inicio, fin, huella: createHash('sha256').update(valor).digest('hex') });
+      const huella = createHash('sha256').update(valor).digest('hex');
+      hallazgos.push({ tipo, inicio, fin, huella });
+      if (!permitidos.has(huella)) nuevos++;
     }
   }
+  let linea = 1, contado = 0;
   return hallazgos
     .filter((h) => !permitidos.has(h.huella))
     .sort((a, b) => a.inicio - b.inicio)
-    .map(({ tipo, inicio, huella }) => ({ linea: texto.slice(0, inicio).split('\n').length, tipo, huella }));
+    .map(({ tipo, inicio, huella }) => {
+      linea += texto.slice(contado, inicio).split('\n').length - 1;
+      contado = inicio;
+      return { linea, tipo, huella };
+    });
 }
 
 // En http el usuario de la URL puede ser un token; en ssh es solo el nombre de la cuenta.
@@ -567,7 +577,7 @@ function exigirSinSecretos(dir, textos, consejo) {
     for (const h of buscarSecretos(texto, permitidos)) lineas.push(`${nombre}:${h.linea} ${h.tipo} sha256=${h.huella}`);
   }
   if (!lineas.length) return;
-  const resto = lineas.length > 20 ? `\n… y ${lineas.length - 20} más` : '';
+  const resto = lineas.length > 20 ? `\n… y al menos ${lineas.length - 20} más` : '';
   throw new Fallo(SECRETO, `${consejo}\n${lineas.slice(0, 20).join('\n')}${resto}\nSi es un falso positivo, agrega su sha256 a ${PERMITIDOS}.`);
 }
 
