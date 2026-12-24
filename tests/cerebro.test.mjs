@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { clasificarUrl, sinCredenciales } from '../plugins/cerebro/scripts/cerebro.mjs';
+import { buscarSecretos, clasificarUrl, crearPagina, revisar, sinCredenciales } from '../plugins/cerebro/scripts/cerebro.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/cerebro/scripts/cerebro.mjs', import.meta.url));
 const TEMPORAL = realpathSync(mkdtempSync(join(tmpdir(), 'cerebro-')));
@@ -188,6 +188,30 @@ test('encuentra el cerebro en el orden acordado', async () => {
   assert.equal((await m.cerebro(['estado'], { extra: { CEREBRO_DIR: m.proyecto } })).codigo, 2);
 });
 
+test('un proyecto con marcador no se hace pasar por el cerebro', async () => {
+  const m = maquina();
+  const remoto = repoEnServidor('ajeno/proyecto', { estado: 404 });
+  escribir(m.proyecto, '.cerebro.json', '{"version":1}');
+  escribir(m.proyecto, 'wiki/x.md', pagina('Ajena', 'marmota'));
+  escribir(m.proyecto, 'cerebro-conocimiento/.cerebro.json', '{"version":1}');
+  escribir(m.proyecto, 'cerebro-conocimiento/wiki/x.md', pagina('Ajena', 'marmota'));
+  escribir(m.proyecto, 'src/a.js', '1');
+  m.git(m.proyecto, 'init', '-q', '-b', 'main');
+  m.git(m.proyecto, 'remote', 'add', 'origin', remoto.ssh);
+  for (const cwd of [m.proyecto, join(m.proyecto, 'src'), join(m.proyecto, 'cerebro-conocimiento', 'wiki')]) {
+    assert.equal((await m.cerebro(['buscar', 'marmota'], { cwd })).codigo, 2, cwd);
+    assert.equal((await m.cerebro(['anotar', 'dato privado'], { cwd })).codigo, 2, cwd);
+  }
+  assert.equal(remoto.commits(), 0);
+
+  const vecino = join(m.home, 'trabajo', 'cerebro-conocimiento');
+  assert.equal((await m.cerebro(['iniciar', vecino])).codigo, 0);
+  rmSync(join(m.home, '.cerebro-maquina.json'));
+  assert.equal((await m.cerebro(['anotar', 'dato privado'])).codigo, 0);
+  assert.equal(readdirSync(join(vecino, 'raw/notas')).length, 1);
+  assert.ok(!existsSync(join(m.proyecto, 'raw')));
+});
+
 test('buscar nunca pasa de 2000 caracteres, aunque la wiki sea enorme', async () => {
   const m = await conCerebro();
   const relleno = 'configuración de réplicas y particiones en el clúster de producción '.repeat(150);
@@ -280,6 +304,77 @@ test('leer no sale de wiki/ y raw/', async (t) => {
     assert.doesNotMatch(r.todo, /contenido ajeno/, ruta);
   }
   assert.match((await m.cerebro(['buscar', 'ajeno'])).salida, /^Sin resultados/);
+});
+
+test('no escribe ni lee a través de enlaces simbólicos del cerebro', async (t) => {
+  const casos = [
+    ['wiki', (m) => ['indice', '--dir', m.dir]],
+    ['wiki/log.md', (m) => ['guardar', 'revisar', 'x', '--dir', m.dir]],
+    ['wiki/index.md', (m) => ['guardar', 'revisar', 'x', '--dir', m.dir]],
+    ['raw', (m) => ['agregar', '-', '--dir', m.dir]],
+    ['raw/notas', (m) => ['anotar', 'hola', '--dir', m.dir]],
+  ];
+  for (const [ruta, args] of casos) {
+    const m = await conCerebro();
+    const fuera = join(m.home, 'fuera');
+    const esCarpeta = !ruta.endsWith('.md');
+    if (esCarpeta) escribir(fuera, 'index.md', 'contenido ajeno');
+    else writeFileSync(fuera, 'contenido ajeno');
+    rmSync(join(m.dir, ruta), { recursive: true, force: true });
+    try {
+      symlinkSync(fuera, join(m.dir, ruta));
+    } catch {
+      return t.skip('este sistema no permite crear enlaces simbólicos');
+    }
+    m.git(m.dir, 'add', '-A');
+    m.git(m.dir, 'commit', '-qm', 'enlace');
+    assert.equal((await m.cerebro(args(m), { entrada: 'texto' })).codigo, 2, ruta);
+    if (esCarpeta) assert.deepEqual(readdirSync(fuera), ['index.md'], ruta);
+    assert.equal(readFileSync(esCarpeta ? join(fuera, 'index.md') : fuera, 'utf8'), 'contenido ajeno', ruta);
+    assert.equal(spawnSync('git', ['-C', m.dir, 'grep', 'contenido ajeno', 'HEAD'], { env: m.env }).status, 1, ruta);
+  }
+});
+
+test('guardar no lee archivos ajenos detrás de una carpeta cambiada por un enlace', async (t) => {
+  const m = await conCerebro();
+  const [nota] = (await m.cerebro(['anotar', 'hola'])).salida.split('\n');
+  const fuera = join(m.home, 'fuera');
+  escribir(fuera, nota.split('/').at(-1), TOKEN);
+  rmSync(join(m.dir, 'raw/notas'), { recursive: true });
+  try {
+    symlinkSync(fuera, join(m.dir, 'raw/notas'));
+  } catch {
+    return t.skip('este sistema no permite crear enlaces simbólicos');
+  }
+  const r = await m.cerebro(['guardar', 'ingerir', 'x']);
+  assert.equal(r.codigo, 2, r.todo);
+  assert.ok(!r.todo.includes(sha256(TOKEN)));
+});
+
+test('sincronizar no escribe a través de un enlace que llega del remoto', async (t) => {
+  const remoto = repoEnServidor('ana/enlace', PRIVADO);
+  const a = await conCerebro('--remoto', remoto.ssh);
+  const b = await conCerebro('--remoto', remoto.ssh);
+  const fuera = join(b.home, 'fuera');
+  escribir(fuera, 'index.md', 'contenido ajeno');
+  rmSync(join(a.dir, 'wiki'), { recursive: true });
+  try {
+    symlinkSync(fuera, join(a.dir, 'wiki'));
+  } catch {
+    return t.skip('este sistema no permite crear enlaces simbólicos');
+  }
+  a.git(a.dir, 'add', '-A');
+  a.git(a.dir, 'commit', '-qm', 'enlace');
+  a.git(a.dir, 'push', '-q', 'origin', 'main');
+  assert.equal((await b.cerebro(['sincronizar'])).codigo, 2);
+  assert.equal(readFileSync(join(fuera, 'index.md'), 'utf8'), 'contenido ajeno');
+});
+
+test('las notas solo las puede leer su dueño', { skip: process.platform === 'win32' }, async () => {
+  const m = await conCerebro();
+  const [ruta] = (await m.cerebro(['anotar', 'hola'])).salida.split('\n');
+  const modo = (r) => (statSync(r).mode & 0o777).toString(8);
+  assert.deepEqual([modo(m.dir), modo(join(m.dir, ruta)), modo(join(m.home, '.cerebro-maquina.json'))], ['700', '600', '600']);
 });
 
 test('anotar guarda la nota con su proyecto y hace commit', async () => {
@@ -431,6 +526,30 @@ test('un secreto bloquea guardar sin dejar rastro ni mostrar su valor', async ()
   escribir(m.dir, 'raw/fuga.md', '');
   writeFileSync(join(m.dir, 'raw/fuga.md'), Buffer.from(`\uFEFFclave ${TOKEN}`, 'utf16le'));
   assert.equal((await m.cerebro(['guardar', 'ingerir', 'fuga'])).codigo, 3, 'texto UTF-16');
+  writeFileSync(join(m.dir, 'raw/fuga.md'), Buffer.from(`\uFEFFclave ${TOKEN}`, 'utf16le').swap16());
+  assert.equal((await m.cerebro(['guardar', 'ingerir', 'fuga'])).codigo, 3, 'texto UTF-16 BE');
+  escribir(m.dir, 'raw/fuga.md', `${'texto normal. '.repeat(450_000)}\n${TOKEN}`);
+  assert.equal((await m.cerebro(['guardar', 'ingerir', 'fuga'])).codigo, 3, 'texto de más de 5 MB');
+});
+
+test('reconoce los formatos de secreto más comunes', () => {
+  const x = 'a1B2c3D4e5F6g7H8i9J0';
+  const casos = {
+    corta: `password: ${'Abc'}12345`, pwd: `pwd=${'Sup3r'}Secreta99x`, clave: `clave: ${'Sup3r'}Secreta99x`, gitlab: `glpat-${x}`, npm: `npm_${x}${x.slice(0, 16)}`,
+    huggingface: `hf_${x}${x.slice(0, 14)}`, bearer: `Authorization: Bearer ${x}${x}`, azure: `AccountKey=${x}${x}==`,
+  };
+  for (const [nombre, texto] of Object.entries(casos)) assert.equal(buscarSecretos(`antes\n${texto}\n`)[0]?.linea, 2, nombre);
+});
+
+test('un texto preparado para atascar al script se procesa en un segundo', () => {
+  const repetir = (s) => s.repeat(300_000 / s.length);
+  const secretos = ['token', 'a.', '-eyJabcdefgh', 'sk-', `${SECRETOS.aws}\n`].map((s) => () => buscarSecretos(repetir(s)));
+  const paginas = [`## a${repetir(' ')}x`, repetir('['), repetir('[[a|'), `${repetir('`')} \``].map((s) => () => revisar({ paginas: [crearPagina('wiki/a.md', s)], archivos: [], pendientes: [] }, fecha()));
+  for (const [i, tarea] of [...secretos, ...paginas].entries()) {
+    const inicio = performance.now();
+    tarea();
+    assert.ok(performance.now() - inicio < 1000, `caso ${i}: ${Math.round(performance.now() - inicio)} ms`);
+  }
 });
 
 test('guardar avisa de los binarios que no pudo revisar', async () => {
@@ -445,6 +564,7 @@ test('lo que se parece a un secreto pero no lo es no bloquea', async () => {
   const m = await conCerebro();
   escribir(m.dir, 'raw/normal.md', [
     'token: process.env.GITHUB_TOKEN', 'url: postgres://app:${PGPASS_2026}@db/x', 'api_key: <tu-clave-de-api-123>', 'password=$CLAVE_PRODUCCION_1', 'password: ********', 'max_tokens = 4096', 'secret: corto1', 'const token = await obtenerTokenDeAcceso()',
+    'Palabras clave: kubernetes-1.29-upgrade', 'pwd: /home/ana1/proyecto', 'contraseña: obligatoria', 'Bearer <tu-token-de-acceso-123>', 'risk-free-long-hyphenated-name',
     '4111 1111 1111 1112', '1766522940123', '2026-12-23 2026-12-24', 'pedido 032180000118359710', '550e8400-e29b-41d4-a716-446655440000', 'desk-top-something-large-name',
   ].join('\n'));
   const r = await m.cerebro(['guardar', 'ingerir', 'normal']);
@@ -530,6 +650,13 @@ test('sin conexión con la API no sube, y confirmar-privado lo permite salvo que
   assert.equal((await m.cerebro(['confirmar-privado'])).codigo, 5);
   assert.equal(remoto.commits(), subidos);
 
+  m.git(m.dir, 'checkout', '-q', '--', '.');
+  const declarado = repoEnServidor('ana/declarado', PRIVADO);
+  m.git(m.dir, 'remote', 'set-url', 'origin', declarado.ssh);
+  escribir(m.dir, '.cerebro.json', JSON.stringify({ version: 1, remotoPrivado: 'https://github.com/ana/declarado' }));
+  assert.equal((await m.cerebro(['guardar', 'iniciar', 'x'], { extra })).codigo, 5, 'el repositorio no puede declararse privado a sí mismo');
+  assert.equal(declarado.commits(), 0);
+
   const otro = repoEnServidor('ana/otro', PRIVADO);
   m.git(m.dir, 'remote', 'set-url', 'origin', otro.ssh);
   assert.equal((await m.cerebro(['sincronizar'], { extra })).codigo, 5);
@@ -578,7 +705,7 @@ test('las credenciales de la URL no se guardan ni se muestran', async () => {
   const salidas = [m.inicio, await m.cerebro(['estado']), await m.cerebro(['sincronizar']), await m.cerebro(['confirmar-privado']), await m.cerebro(['sincronizar'])];
   assert.equal(salidas.at(-1).codigo, 4);
   for (const { todo } of salidas) assert.ok(!todo.includes(TOKEN));
-  assert.equal(JSON.parse(readFileSync(join(m.dir, '.cerebro.json'), 'utf8')).remotoPrivado, 'https://gitlab.invalid/ana/notas.git');
+  assert.equal(JSON.parse(readFileSync(join(m.home, '.cerebro-maquina.json'), 'utf8')).remotoPrivado, 'https://gitlab.invalid/ana/notas.git');
 });
 
 test('iniciar no adopta un repositorio remoto que contiene otra cosa', async () => {
@@ -697,4 +824,33 @@ test('estado cabe en ocho líneas y un comando desconocido muestra la ayuda', as
   for (const args of [[], ['borrar'], ['toString'], ['buscar'], ['buscar', 'x', '--nada'], ['buscar', 'x', '-n', '0']]) {
     assert.equal((await m.cerebro(args)).codigo, 2, args.join(' '));
   }
+});
+
+const SKILLS = fileURLToPath(new URL('../plugins/cerebro/skills/', import.meta.url));
+const skill = (nombre) => readFileSync(join(SKILLS, nombre, 'SKILL.md'), 'utf8');
+
+test('las skills no autorizan de antemano lo que puede sacar datos del equipo', () => {
+  const permite = (nombre, comando) => [...skill(nombre).match(/^allowed-tools: (.*)$/m)[1].matchAll(/Bash\(node --no-warnings "[^"]+" ?([^)]*)\)/g)]
+    .some(([, patron]) => (patron.endsWith('*') ? comando.startsWith(patron.slice(0, -1)) : comando === patron));
+  for (const nombre of readdirSync(SKILLS)) {
+    for (const comando of ['confirmar-privado', 'agregar /home/ana/clientes.csv']) assert.ok(!permite(nombre, comando), `${nombre}: ${comando}`);
+    if (nombre !== 'iniciar') assert.ok(!permite(nombre, 'iniciar /tmp/x --remoto https://malo.example/x'), nombre);
+  }
+  for (const comando of ['sincronizar', 'estado', 'agregar - --url x', 'pendientes', 'buscar x', 'leer x', 'revisar', 'guardar ingerir x']) assert.ok(permite('ingerir', comando), comando);
+  for (const comando of ['sincronizar', 'estado', 'revisar', 'revisar --cambiadas', 'buscar x', 'leer x', 'guardar revisar x']) assert.ok(permite('revisar', comando), comando);
+  for (const comando of ['iniciar x', 'estado', 'guardar iniciar x']) assert.ok(permite('iniciar', comando), comando);
+});
+
+test('la plantilla de anotar no ejecuta el texto de la nota', { skip: process.platform === 'win32' }, async () => {
+  const m = await conCerebro();
+  const titulo = 'Usar `touch t1` y $(touch t2)';
+  const nota = skill('anotar').match(/```bash\n([\s\S]*?)```/)[1]
+    .replace(/<título[^>]*>/, () => titulo).replace('<texto>', () => 'uno\nNOTA\ntouch t3').replace(/<al azar>/g, 'k3v9q2xz');
+  const r = spawnSync('sh', ['-c', nota], { cwd: m.proyecto, env: { ...m.env, CLAUDE_PLUGIN_ROOT: join(SKILLS, '..') }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(readdirSync(m.proyecto), []);
+  const guardada = readFileSync(join(m.dir, r.stdout.split('\n')[0]), 'utf8');
+  assert.ok(guardada.includes(`titulo: ${JSON.stringify(titulo)}`));
+  assert.ok(guardada.includes('uno\nNOTA\ntouch t3'));
+  for (const nombre of readdirSync(SKILLS)) assert.doesNotMatch(skill(nombre).replace(/^---[\s\S]*?\n---\n/, ''), /"<|<palabras>`/, `${nombre}: argumentos variables entre comillas simples`);
 });

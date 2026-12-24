@@ -21,6 +21,7 @@ const PAGINA_LARGA = 8000;
 const DIAS_VIGENTE = 180;
 const MAX_TEXTO = 5 * 1024 * 1024;
 const MAX_FUENTE = 50 * 1024 * 1024;
+const MAX_HALLAZGOS = 100;
 const CANDADO_VIEJO = 10 * 60 * 1000;
 
 const USO = 2, SECRETO = 3, GIT = 4, PRIVACIDAD = 5;
@@ -81,7 +82,7 @@ function conCabecera(datos, texto) {
 function marcarCodigo(lineas) {
   let cerca = null;
   return lineas.map((linea) => {
-    const marca = linea.match(/^ {0,3}(`{3,}(?!.*`)|~{3,})(.*)$/);
+    const marca = linea.match(/^ {0,3}(`{3,}(?!`)(?!.*`)|~{3,})(.*)$/);
     if (!cerca) {
       cerca = marca?.[1] ?? null;
       return Boolean(marca);
@@ -97,7 +98,7 @@ export function dividir(cuerpo) {
   const secciones = [{ titulo: '', slug: 'intro', lineas: [] }];
   const usados = new Set(['intro']);
   lineas.forEach((linea, i) => {
-    const titulo = !codigo[i] && linea.match(/^##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/)?.[1];
+    const titulo = !codigo[i] && linea.trimEnd().match(/^##[ \t]+(\S.*)$/)?.[1].replace(/(?<=[ \t])#+$/, '').trimEnd();
     if (!titulo) return secciones.at(-1).lineas.push(linea);
     const base = slug(titulo) || 'seccion';
     let unico = base;
@@ -240,8 +241,8 @@ function decodificar(url) {
 function enlaces(pagina, archivos, resolverNombre) {
   const lineas = pagina.cuerpo.split(/\r?\n/);
   const codigo = marcarCodigo(lineas);
-  const prosa = lineas.filter((_, i) => !codigo[i]).join('\n').replace(/(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g, '');
-  const relativos = [...prosa.matchAll(/\]\(\s*(?:<([^>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))/g)]
+  const prosa = lineas.filter((_, i) => !codigo[i]).join('\n').replace(/(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g, '');
+  const relativos = [...prosa.matchAll(/\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))/g)]
     .map((m) => m[1] ?? m[2])
     .filter((url) => !/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(url))
     .map((url) => {
@@ -250,7 +251,7 @@ function enlaces(pagina, archivos, resolverNombre) {
       const carpeta = destino.replace(/\/?$/, '/');
       return { texto: url, destino: archivos.find((a) => a === destino || a.startsWith(carpeta)) };
     });
-  const wiki = [...prosa.matchAll(/\[\[([^\]|#\n\\]+)[^\]\n]*\]\]/g)].map((m) => ({ texto: m[0], destino: resolverNombre(m[1].trim()) }));
+  const wiki = [...prosa.matchAll(/\[\[([^[\]|#\n\\]+)(?:[|#\\][^[\]\n]*)?\]\]/g)].map((m) => ({ texto: m[0], destino: resolverNombre(m[1].trim()) }));
   return [...relativos, ...wiki];
 }
 
@@ -309,22 +310,35 @@ function esClabe(valor) {
 
 const esHueco = (v) => /^(?:\$[{(]|\{\{|<|\$[A-Z_][A-Z0-9_]*$)/.test(v);
 
+const conLetraYCifra = (v) => /\p{L}/u.test(v) && /\d/.test(v);
+
 const PATRONES = [
   ['clave privada', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,200}/g],
   ['clave de AWS', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g],
   ['token de GitHub', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})/g],
   ['clave de Anthropic', /\bsk-ant-[\w-]{20,}/g],
-  ['clave de OpenAI', /\bsk-(?=[\w-]*\d)[\w-]{20,}/g],
+  ['clave de OpenAI', /\bsk-(?=[\w-]{0,200}\d)[\w-]{20,}/g],
   ['clave de Google', /\b(?:AIza[\w-]{35}|GOCSPX-[\w-]{20,})/g],
   ['clave de Slack', /\bxox[a-z]-[\w-]{10,}|hooks\.slack\.com\/services\/[\w/]{20,}/g],
   ['clave de Stripe', /\b(?:[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{24,})/g],
-  ['JWT', /\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}/g],
+  ['token de GitLab', /\bglpat-[\w-]{20,}/g],
+  ['token de npm', /\bnpm_[A-Za-z0-9]{36}/g],
+  ['token de Hugging Face', /\bhf_[A-Za-z0-9]{30,}/g],
+  ['token Bearer', /\bBearer[ \t]+(?<valor>[\w.~+\/-]{20,}=*)/gi, conLetraYCifra],
+  ['JWT', /(?<![\w-])eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}/g],
   [
     'contraseña o token',
-    /(?:password|passwd|contrase(?:ñ|n\u0303?)a|api[_-]?key|secret|token)[\w-]*["'`* \t]*(?:=>|[:=])["'`* \t]*(?<valor>[^\s"'`]{12,})/gi,
-    (v) => /\p{L}/u.test(v) && /\d/.test(v),
+    /(?:api[_-]?key|account[_-]?key|secret|token)[\w-]{0,40}["'`* \t]*(?:=>|[:=])["'`* \t]*(?<valor>[^\s"'`]{12,})/gi,
+    conLetraYCifra,
   ],
-  ['contraseña en una URL', /\b[a-z][\w+.-]*:\/\/[^\s\/:@]*:(?<valor>[^\s\/@]{6,})(?=@)/gi],
+  [
+    'contraseña',
+    /(?:password|passwd|\bpwd|contrase(?:ñ|n\u0303?)a)[\w-]{0,40}["'`* \t]*(?:=>|[:=])["'`* \t]*(?<valor>[^\s"'`]{8,})/gi,
+    (v) => conLetraYCifra(v) && !/^~?\//.test(v),
+  ],
+  // «Palabras clave: …» es texto corriente: aquí se exigen también mayúsculas y minúsculas.
+  ['clave', /\bclave["'`* \t]*(?:=>|[:=])["'`* \t]*(?<valor>[^\s"'`]{12,})/gi, (v) => conLetraYCifra(v) && /\p{Lu}/u.test(v) && /\p{Ll}/u.test(v)],
+  ['contraseña en una URL', /\b[a-z][\w+.-]{0,20}:\/\/[^\s\/:@]*:(?<valor>[^\s\/@]{6,})(?=@)/gi],
   // Las tarjetas empiezan de 2 a 6; así un identificador de tiempo en milisegundos no cuenta.
   ['tarjeta', /(?<![\w.-])(?=[2-6])(?:\d{13,16}|\d{4}([ -])\d{4}\1\d{4}\1\d{1,4}|\d{4}([ -])\d{6}\2\d{5})(?![\w-])/g, esTarjeta],
   ['CLABE', /(?<![\w.-])\d{3}([ -]?)\d{3}\1\d{11}\1\d(?![\w-])/g, esClabe],
@@ -332,19 +346,28 @@ const PATRONES = [
 
 export function buscarSecretos(texto, permitidos = new Set()) {
   const hallazgos = [];
+  let nuevos = 0;
   for (const [tipo, patron, esValido = () => true] of PATRONES) {
     for (const m of texto.matchAll(patron)) {
+      if (nuevos === MAX_HALLAZGOS) break;
       const valor = m.groups?.valor ?? m[0];
       const inicio = m.index + m[0].length - valor.length;
       const fin = inicio + valor.length;
       if (esHueco(valor) || !esValido(valor) || hallazgos.some((h) => inicio < h.fin && fin > h.inicio)) continue;
-      hallazgos.push({ tipo, inicio, fin, huella: createHash('sha256').update(valor).digest('hex') });
+      const huella = createHash('sha256').update(valor).digest('hex');
+      hallazgos.push({ tipo, inicio, fin, huella });
+      if (!permitidos.has(huella)) nuevos++;
     }
   }
+  let linea = 1, contado = 0;
   return hallazgos
     .filter((h) => !permitidos.has(h.huella))
     .sort((a, b) => a.inicio - b.inicio)
-    .map(({ tipo, inicio, huella }) => ({ linea: texto.slice(0, inicio).split('\n').length, tipo, huella }));
+    .map(({ tipo, inicio, huella }) => {
+      linea += texto.slice(contado, inicio).split('\n').length - 1;
+      contado = inicio;
+      return { linea, tipo, huella };
+    });
 }
 
 // En http el usuario de la URL puede ser un token; en ssh es solo el nombre de la cuenta.
@@ -397,10 +420,22 @@ function escribir(ruta, contenido) {
   renameSync(temporal, ruta);
 }
 
+const configurarMaquina = (cambios) => escribir(configMaquina(), `${JSON.stringify({ ...leerJson(configMaquina()), ...cambios })}\n`);
+
+// Un repositorio puede traer enlaces simbólicos que apunten a cualquier archivo del equipo.
+function rutaPropia(dir, ruta) {
+  let actual = dir;
+  for (const parte of ruta.split('/')) {
+    actual = join(actual, parte);
+    if (lstatSync(actual, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Fallo(USO, `${ruta} pasa por un enlace simbólico. Quítalo del cerebro.`);
+  }
+  return actual;
+}
+
 function escribirNuevo(dir, base, extension, contenido) {
   for (let n = 1; ; n++) {
     const ruta = `${base}${n > 1 ? `-${n}` : ''}${extension}`;
-    const destino = join(dir, ruta);
+    const destino = rutaPropia(dir, ruta);
     if (!existsSync(destino)) {
       escribir(destino, contenido);
       return ruta;
@@ -409,13 +444,14 @@ function escribirNuevo(dir, base, extension, contenido) {
   }
 }
 
-function aTexto(datos) {
-  if (datos.length > MAX_TEXTO) return null;
+function aTexto(datos, max = MAX_TEXTO) {
+  if (datos.length > max) return null;
   if (datos[0] === 0xff && datos[1] === 0xfe) return datos.toString('utf16le');
+  if (datos[0] === 0xfe && datos[1] === 0xff) return Buffer.from(datos.subarray(0, datos.length & ~1)).swap16().toString('utf16le');
   return datos.subarray(0, 8000).includes(0) ? null : datos.toString('utf8');
 }
 
-const leerTexto = (ruta) => aTexto(readFileSync(ruta));
+const leerTexto = (ruta, max) => aTexto(readFileSync(ruta), max);
 
 function recorrer(dir, conOcultos = false, prefijo = '') {
   return readdirSync(join(dir, prefijo), { withFileTypes: true })
@@ -433,16 +469,22 @@ function cargar(dir) {
   return { archivos, paginas, crudos, pendientes: crudos.filter((r) => !citadas.has(r)), abrir };
 }
 
+function ancestrosDe(dir) {
+  const padre = dirname(dir);
+  return padre === dir ? [dir] : [dir, ...ancestrosDe(padre)];
+}
+
 function encontrarCerebro(opcion) {
   const explicito = opcion || process.env.CEREBRO_DIR;
   if (explicito) {
     if (esCerebro(absoluta(explicito))) return absoluta(explicito);
     throw new Fallo(USO, `${explicito} no es un cerebro: falta ${MARCADOR}.`);
   }
-  const ancestros = [process.cwd()];
-  while (dirname(ancestros.at(-1)) !== ancestros.at(-1)) ancestros.push(dirname(ancestros.at(-1)));
-  const vecinos = ancestros.map((d) => join(dirname(d), NOMBRE_CEREBRO));
-  const candidatos = [leerJson(configMaquina())?.directorio, ...ancestros, ...vecinos, join(homedir(), NOMBRE_CEREBRO)];
+  // Un proyecto ajeno puede traer un marcador: sin configuración solo vale el nombre acordado y fuera de otro repositorio.
+  const ancestros = ancestrosDe(process.cwd());
+  const cercanos = [...ancestros.filter((d) => basename(d) === NOMBRE_CEREBRO), ...ancestros.map((d) => join(dirname(d), NOMBRE_CEREBRO))]
+    .filter((d) => !ancestrosDe(dirname(d)).some((a) => existsSync(join(a, '.git'))));
+  const candidatos = [leerJson(configMaquina())?.directorio, ...cercanos, join(homedir(), NOMBRE_CEREBRO)];
   const dir = candidatos.find((d) => d && esCerebro(d));
   if (!dir) throw new Fallo(USO, 'No hay cerebro en esta máquina. Ejecuta /cerebro:iniciar.');
   return dir;
@@ -532,7 +574,7 @@ async function conCandado(dir, tarea) {
 }
 
 function escribirIndice(dir) {
-  const ruta = join(dir, 'wiki', 'index.md');
+  const ruta = rutaPropia(dir, 'wiki/index.md');
   const contenido = crearIndice(cargar(dir).paginas);
   if (!existsSync(ruta) || readFileSync(ruta, 'utf8') !== contenido) escribir(ruta, contenido);
 }
@@ -549,7 +591,7 @@ function exigirSinSecretos(dir, textos, consejo) {
     for (const h of buscarSecretos(texto, permitidos)) lineas.push(`${nombre}:${h.linea} ${h.tipo} sha256=${h.huella}`);
   }
   if (!lineas.length) return;
-  const resto = lineas.length > 20 ? `\n… y ${lineas.length - 20} más` : '';
+  const resto = lineas.length > 20 ? `\n… y al menos ${lineas.length - 20} más` : '';
   throw new Fallo(SECRETO, `${consejo}\n${lineas.slice(0, 20).join('\n')}${resto}\nSi es un falso positivo, agrega su sha256 a ${PERMITIDOS}.`);
 }
 
@@ -562,7 +604,7 @@ function objetosSinSubir(dir) {
   const consultar = (modo, ids) => ejecutarGit(dir, ['cat-file', modo], { entrada: `${ids.join('\n')}\n`, binario: true }).salida;
   const elegidos = consultar('--batch-check', [...nombres.keys()]).toString().split('\n')
     .map((linea) => linea.split(' '))
-    .filter(([, tipo, tamano]) => (tipo === 'blob' || tipo === 'commit') && Number(tamano) <= MAX_TEXTO)
+    .filter(([, tipo, tamano]) => (tipo === 'blob' || tipo === 'commit') && Number(tamano) <= MAX_FUENTE)
     .map(([id]) => id);
   const lote = consultar('--batch', elegidos);
   const textos = [];
@@ -570,7 +612,7 @@ function objetosSinSubir(dir) {
     const finCabecera = lote.indexOf(10, i);
     const [id, , tamano] = lote.toString('utf8', i, finCabecera).split(' ');
     const fin = finCabecera + 1 + Number(tamano);
-    const texto = aTexto(lote.subarray(finCabecera + 1, fin));
+    const texto = aTexto(lote.subarray(finCabecera + 1, fin), MAX_FUENTE);
     if (texto !== null) textos.push([nombres.get(id), texto]);
     i = fin + 1;
   }
@@ -620,7 +662,7 @@ async function veredictos(dir) {
 }
 
 async function exigirPrivado(dir) {
-  const confirmado = leerJson(join(dir, MARCADOR))?.remotoPrivado;
+  const confirmado = leerJson(configMaquina())?.remotoPrivado;
   const idConfirmado = confirmado && clasificarUrl(confirmado).id;
   const dudoso = (await veredictos(dir)).find((r) => r.veredicto === 'desconocido' && r.id !== idConfirmado);
   if (dudoso) {
@@ -656,13 +698,14 @@ async function sincronizar(dir) {
 async function guardar(dir, operacion, mensaje, { subir = true } = {}) {
   const entrada = `## [${hoy()}] ${unaLinea(operacion)} | ${unaLinea(mensaje)}`;
   const cambios = ejecutarGit(dir, ['status', '--porcelain', '-z', '-uall', '--no-renames']).salida.split('\0').filter(Boolean).map((e) => e.slice(3));
+  for (const ruta of cambios) if (ruta.includes('/')) rutaPropia(dir, posix.dirname(ruta));
   const textos = cambios
     .filter((ruta) => lstatSync(join(dir, ruta), { throwIfNoEntry: false })?.isFile())
-    .map((ruta) => [ruta, leerTexto(join(dir, ruta))]);
+    .map((ruta) => [ruta, leerTexto(join(dir, ruta), MAX_FUENTE)]);
   const ilegibles = textos.filter(([, texto]) => texto === null).length;
   exigirSinSecretos(dir, [...textos.filter(([, texto]) => texto !== null), ['mensaje', entrada]], 'Secretos detectados. No se guardó nada:');
 
-  const rutaLog = join(dir, 'wiki', 'log.md');
+  const rutaLog = rutaPropia(dir, 'wiki/log.md');
   const log = existsSync(rutaLog) ? readFileSync(rutaLog, 'utf8') : '# Historial\n';
   const veces = (texto) => texto.split(/\r?\n/).filter((linea) => linea === entrada).length;
   const confirmadas = veces(ejecutarGit(dir, ['show', 'HEAD:wiki/log.md']).salida);
@@ -673,7 +716,7 @@ async function guardar(dir, operacion, mensaje, { subir = true } = {}) {
     git(dir, 'add', '-A');
     git(dir, 'commit', '-q', '-m', entrada.slice('## [AAAA-MM-DD] '.length).replace(' | ', ': '));
   }
-  const hecho = hayQueGuardar ? `Guardado (${cambios.length} archivos${ilegibles ? `; ${ilegibles} binarios o de más de 5 MB sin revisar secretos` : ''}).` : 'Sin cambios.';
+  const hecho = hayQueGuardar ? `Guardado (${cambios.length} archivos${ilegibles ? `; ${ilegibles} binarios o de más de 50 MB sin revisar secretos` : ''}).` : 'Sin cambios.';
   if (!subir) return `${hecho} Sin subir.`;
   try {
     return `${hecho} ${await sincronizar(dir)}`;
@@ -695,7 +738,7 @@ function exigirCarpetaApta(dir) {
 function copiarPlantillas(dir) {
   const conPunto = { 'cerebro.json': MARCADOR, gitignore: '.gitignore', gitattributes: '.gitattributes' };
   for (const plantilla of recorrer(PLANTILLAS, true)) {
-    const destino = join(dir, conPunto[plantilla] ?? plantilla);
+    const destino = rutaPropia(dir, conPunto[plantilla] ?? plantilla);
     mkdirSync(dirname(destino), { recursive: true });
     if (!existsSync(destino)) copyFileSync(join(PLANTILLAS, plantilla), destino);
   }
@@ -718,7 +761,7 @@ async function iniciar(_, [carpeta], { remoto }) {
     throw new Fallo(USO, `El cerebro ya usa el remoto ${sinCredenciales(actual)}. No se cambió.`);
   }
   if (!terminado) copiarPlantillas(dir);
-  escribir(configMaquina(), `${JSON.stringify({ directorio: dir })}\n`);
+  configurarMaquina({ directorio: dir });
   if (!terminado) return `Cerebro creado en ${dir}. ${await conCandado(dir, () => guardar(dir, 'iniciar', 'cerebro creado'))}`;
   return `Cerebro enlazado en ${dir}.${url ? ` ${await conCandado(dir, () => sincronizar(dir))}` : ''}`;
 }
@@ -793,7 +836,7 @@ function comandoBuscar(dir, partes, { n }) {
 function comandoRevisar(dir, _, { cambiadas }) {
   const cerebro = cargar(dir);
   if (cambiadas) {
-    const log = readFileSync(join(dir, 'wiki', 'log.md'), 'utf8');
+    const log = readFileSync(rutaPropia(dir, 'wiki/log.md'), 'utf8');
     const ultima = [...log.matchAll(/^## \[(\d{4}-\d\d-\d\d)\] revisar \|/gm)].map((m) => m[1]).sort().at(-1) ?? '';
     const recientes = cerebro.paginas.filter((p) => !p.actualizado || p.actualizado >= ultima);
     return recientes.map((p) => `${p.ruta} | ${p.titulo} | ${p.tags.join(', ')}`).join('\n') || `Sin cambios desde ${ultima}.`;
@@ -814,11 +857,8 @@ async function confirmarPrivado(dir) {
   const remotos = (await veredictos(dir)).filter((r) => r.tipo !== 'local');
   if (!remotos.length) throw new Fallo(USO, 'No hay un remoto que confirmar.');
   const { id } = remotos.find((r) => r.veredicto === 'desconocido') ?? remotos[0];
-  const marcador = join(dir, MARCADOR);
-  escribir(marcador, `${JSON.stringify({ ...leerJson(marcador), remotoPrivado: id }, null, 2)}\n`);
-  git(dir, 'add', '--', MARCADOR);
-  if (!gitPuede(dir, 'diff', '--cached', '--quiet', '--', MARCADOR)) git(dir, 'commit', '-q', '-m', 'confirmar-privado', '--', MARCADOR);
-  return `${id} queda confirmado como privado.`;
+  configurarMaquina({ remotoPrivado: id });
+  return `${id} queda confirmado como privado en esta máquina.`;
 }
 
 function estado(dir) {
@@ -891,6 +931,8 @@ function interpretar(comando, args) {
 async function principal([nombre = '', ...resto]) {
   const comando = Object.hasOwn(COMANDOS, nombre) && COMANDOS[nombre];
   if (!comando) throw new Fallo(USO, `Comandos:\n${Object.values(COMANDOS).map((c) => c.uso).join('\n')}`);
+  // El cerebro es privado también para las demás cuentas del equipo.
+  process.umask(0o077);
   const { values, positionals } = interpretar(comando, resto);
   const dir = comando.sinCerebro ? null : encontrarCerebro(values.dir);
   const tarea = () => comando.ejecutar(dir, positionals, values);
