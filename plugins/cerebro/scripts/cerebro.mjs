@@ -698,6 +698,7 @@ async function sincronizar(dir) {
 async function guardar(dir, operacion, mensaje, { subir = true } = {}) {
   const entrada = `## [${hoy()}] ${unaLinea(operacion)} | ${unaLinea(mensaje)}`;
   const cambios = ejecutarGit(dir, ['status', '--porcelain', '-z', '-uall', '--no-renames']).salida.split('\0').filter(Boolean).map((e) => e.slice(3));
+  for (const ruta of cambios) if (ruta.includes('/')) rutaPropia(dir, posix.dirname(ruta));
   const textos = cambios
     .filter((ruta) => lstatSync(join(dir, ruta), { throwIfNoEntry: false })?.isFile())
     .map((ruta) => [ruta, leerTexto(join(dir, ruta), MAX_FUENTE)]);

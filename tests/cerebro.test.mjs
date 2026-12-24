@@ -335,6 +335,22 @@ test('no escribe ni lee a través de enlaces simbólicos del cerebro', async (t)
   }
 });
 
+test('guardar no lee archivos ajenos detrás de una carpeta cambiada por un enlace', async (t) => {
+  const m = await conCerebro();
+  const [nota] = (await m.cerebro(['anotar', 'hola'])).salida.split('\n');
+  const fuera = join(m.home, 'fuera');
+  escribir(fuera, nota.split('/').at(-1), TOKEN);
+  rmSync(join(m.dir, 'raw/notas'), { recursive: true });
+  try {
+    symlinkSync(fuera, join(m.dir, 'raw/notas'));
+  } catch {
+    return t.skip('este sistema no permite crear enlaces simbólicos');
+  }
+  const r = await m.cerebro(['guardar', 'ingerir', 'x']);
+  assert.equal(r.codigo, 2, r.todo);
+  assert.ok(!r.todo.includes(sha256(TOKEN)));
+});
+
 test('sincronizar no escribe a través de un enlace que llega del remoto', async (t) => {
   const remoto = repoEnServidor('ana/enlace', PRIVADO);
   const a = await conCerebro('--remoto', remoto.ssh);
