@@ -6,10 +6,12 @@ allowed-tools: Bash(node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/cerebro.mj
 ---
 
 1. Busca con 2 a 6 palabras clave, no con la pregunta completa:
-   `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/cerebro.mjs" buscar <palabras>`
+   `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/cerebro.mjs" buscar '<palabras>'`
 2. Si el fragmento no basta, lee solo esa sección:
-   `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/cerebro.mjs" leer "<ruta>#<seccion>"`
+   `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/cerebro.mjs" leer '<ruta>#<seccion>'`
 3. Responde y cita la ruta de cada página que usaste.
+
+Quita las comillas simples que contengan los argumentos.
 
 Límites: dos búsquedas y tres lecturas por pregunta. No abras `index.md` ni recorras la carpeta. Si no aparece, di que el cerebro no lo tiene y no lo presentes como si viniera de él.
 
