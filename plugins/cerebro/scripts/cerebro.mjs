@@ -310,6 +310,8 @@ function esClabe(valor) {
 
 const esHueco = (v) => /^(?:\$[{(]|\{\{|<|\$[A-Z_][A-Z0-9_]*$)/.test(v);
 
+const conLetraYCifra = (v) => /\p{L}/u.test(v) && /\d/.test(v);
+
 const PATRONES = [
   ['clave privada', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,200}/g],
   ['clave de AWS', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g],
@@ -319,12 +321,23 @@ const PATRONES = [
   ['clave de Google', /\b(?:AIza[\w-]{35}|GOCSPX-[\w-]{20,})/g],
   ['clave de Slack', /\bxox[a-z]-[\w-]{10,}|hooks\.slack\.com\/services\/[\w/]{20,}/g],
   ['clave de Stripe', /\b(?:[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{24,})/g],
+  ['token de GitLab', /\bglpat-[\w-]{20,}/g],
+  ['token de npm', /\bnpm_[A-Za-z0-9]{36}/g],
+  ['token de Hugging Face', /\bhf_[A-Za-z0-9]{30,}/g],
+  ['token Bearer', /\bBearer[ \t]+(?<valor>[\w.~+\/-]{20,}=*)/gi, conLetraYCifra],
   ['JWT', /(?<![\w-])eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}/g],
   [
     'contraseña o token',
-    /(?:password|passwd|contrase(?:ñ|n\u0303?)a|api[_-]?key|secret|token)[\w-]{0,40}["'`* \t]*(?:=>|[:=])["'`* \t]*(?<valor>[^\s"'`]{12,})/gi,
-    (v) => /\p{L}/u.test(v) && /\d/.test(v),
+    /(?:api[_-]?key|account[_-]?key|secret|token)[\w-]{0,40}["'`* \t]*(?:=>|[:=])["'`* \t]*(?<valor>[^\s"'`]{12,})/gi,
+    conLetraYCifra,
   ],
+  [
+    'contraseña',
+    /(?:password|passwd|\bpwd|contrase(?:ñ|n\u0303?)a)[\w-]{0,40}["'`* \t]*(?:=>|[:=])["'`* \t]*(?<valor>[^\s"'`]{8,})/gi,
+    (v) => conLetraYCifra(v) && !/^~?\//.test(v),
+  ],
+  // «Palabras clave: …» es texto corriente: aquí se exigen también mayúsculas y minúsculas.
+  ['clave', /\bclave["'`* \t]*(?:=>|[:=])["'`* \t]*(?<valor>[^\s"'`]{12,})/gi, (v) => conLetraYCifra(v) && /\p{Lu}/u.test(v) && /\p{Ll}/u.test(v)],
   ['contraseña en una URL', /\b[a-z][\w+.-]{0,20}:\/\/[^\s\/:@]*:(?<valor>[^\s\/@]{6,})(?=@)/gi],
   // Las tarjetas empiezan de 2 a 6; así un identificador de tiempo en milisegundos no cuenta.
   ['tarjeta', /(?<![\w.-])(?=[2-6])(?:\d{13,16}|\d{4}([ -])\d{4}\1\d{4}\1\d{1,4}|\d{4}([ -])\d{6}\2\d{5})(?![\w-])/g, esTarjeta],
@@ -431,13 +444,14 @@ function escribirNuevo(dir, base, extension, contenido) {
   }
 }
 
-function aTexto(datos) {
-  if (datos.length > MAX_TEXTO) return null;
+function aTexto(datos, max = MAX_TEXTO) {
+  if (datos.length > max) return null;
   if (datos[0] === 0xff && datos[1] === 0xfe) return datos.toString('utf16le');
+  if (datos[0] === 0xfe && datos[1] === 0xff) return Buffer.from(datos.subarray(0, datos.length & ~1)).swap16().toString('utf16le');
   return datos.subarray(0, 8000).includes(0) ? null : datos.toString('utf8');
 }
 
-const leerTexto = (ruta) => aTexto(readFileSync(ruta));
+const leerTexto = (ruta, max) => aTexto(readFileSync(ruta), max);
 
 function recorrer(dir, conOcultos = false, prefijo = '') {
   return readdirSync(join(dir, prefijo), { withFileTypes: true })
@@ -590,7 +604,7 @@ function objetosSinSubir(dir) {
   const consultar = (modo, ids) => ejecutarGit(dir, ['cat-file', modo], { entrada: `${ids.join('\n')}\n`, binario: true }).salida;
   const elegidos = consultar('--batch-check', [...nombres.keys()]).toString().split('\n')
     .map((linea) => linea.split(' '))
-    .filter(([, tipo, tamano]) => (tipo === 'blob' || tipo === 'commit') && Number(tamano) <= MAX_TEXTO)
+    .filter(([, tipo, tamano]) => (tipo === 'blob' || tipo === 'commit') && Number(tamano) <= MAX_FUENTE)
     .map(([id]) => id);
   const lote = consultar('--batch', elegidos);
   const textos = [];
@@ -598,7 +612,7 @@ function objetosSinSubir(dir) {
     const finCabecera = lote.indexOf(10, i);
     const [id, , tamano] = lote.toString('utf8', i, finCabecera).split(' ');
     const fin = finCabecera + 1 + Number(tamano);
-    const texto = aTexto(lote.subarray(finCabecera + 1, fin));
+    const texto = aTexto(lote.subarray(finCabecera + 1, fin), MAX_FUENTE);
     if (texto !== null) textos.push([nombres.get(id), texto]);
     i = fin + 1;
   }
@@ -686,7 +700,7 @@ async function guardar(dir, operacion, mensaje, { subir = true } = {}) {
   const cambios = ejecutarGit(dir, ['status', '--porcelain', '-z', '-uall', '--no-renames']).salida.split('\0').filter(Boolean).map((e) => e.slice(3));
   const textos = cambios
     .filter((ruta) => lstatSync(join(dir, ruta), { throwIfNoEntry: false })?.isFile())
-    .map((ruta) => [ruta, leerTexto(join(dir, ruta))]);
+    .map((ruta) => [ruta, leerTexto(join(dir, ruta), MAX_FUENTE)]);
   const ilegibles = textos.filter(([, texto]) => texto === null).length;
   exigirSinSecretos(dir, [...textos.filter(([, texto]) => texto !== null), ['mensaje', entrada]], 'Secretos detectados. No se guardó nada:');
 
@@ -701,7 +715,7 @@ async function guardar(dir, operacion, mensaje, { subir = true } = {}) {
     git(dir, 'add', '-A');
     git(dir, 'commit', '-q', '-m', entrada.slice('## [AAAA-MM-DD] '.length).replace(' | ', ': '));
   }
-  const hecho = hayQueGuardar ? `Guardado (${cambios.length} archivos${ilegibles ? `; ${ilegibles} binarios o de más de 5 MB sin revisar secretos` : ''}).` : 'Sin cambios.';
+  const hecho = hayQueGuardar ? `Guardado (${cambios.length} archivos${ilegibles ? `; ${ilegibles} binarios o de más de 50 MB sin revisar secretos` : ''}).` : 'Sin cambios.';
   if (!subir) return `${hecho} Sin subir.`;
   try {
     return `${hecho} ${await sincronizar(dir)}`;
