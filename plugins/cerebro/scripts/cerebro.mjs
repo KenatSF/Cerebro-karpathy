@@ -906,6 +906,8 @@ function interpretar(comando, args) {
 async function principal([nombre = '', ...resto]) {
   const comando = Object.hasOwn(COMANDOS, nombre) && COMANDOS[nombre];
   if (!comando) throw new Fallo(USO, `Comandos:\n${Object.values(COMANDOS).map((c) => c.uso).join('\n')}`);
+  // El cerebro es privado también para las demás cuentas del equipo.
+  process.umask(0o077);
   const { values, positionals } = interpretar(comando, resto);
   const dir = comando.sinCerebro ? null : encontrarCerebro(values.dir);
   const tarea = () => comando.ejecutar(dir, positionals, values);
