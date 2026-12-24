@@ -433,16 +433,22 @@ function cargar(dir) {
   return { archivos, paginas, crudos, pendientes: crudos.filter((r) => !citadas.has(r)), abrir };
 }
 
+function ancestrosDe(dir) {
+  const padre = dirname(dir);
+  return padre === dir ? [dir] : [dir, ...ancestrosDe(padre)];
+}
+
 function encontrarCerebro(opcion) {
   const explicito = opcion || process.env.CEREBRO_DIR;
   if (explicito) {
     if (esCerebro(absoluta(explicito))) return absoluta(explicito);
     throw new Fallo(USO, `${explicito} no es un cerebro: falta ${MARCADOR}.`);
   }
-  const ancestros = [process.cwd()];
-  while (dirname(ancestros.at(-1)) !== ancestros.at(-1)) ancestros.push(dirname(ancestros.at(-1)));
-  const vecinos = ancestros.map((d) => join(dirname(d), NOMBRE_CEREBRO));
-  const candidatos = [leerJson(configMaquina())?.directorio, ...ancestros, ...vecinos, join(homedir(), NOMBRE_CEREBRO)];
+  // Un proyecto ajeno puede traer un marcador: sin configuración solo vale el nombre acordado y fuera de otro repositorio.
+  const ancestros = ancestrosDe(process.cwd());
+  const cercanos = [...ancestros.filter((d) => basename(d) === NOMBRE_CEREBRO), ...ancestros.map((d) => join(dirname(d), NOMBRE_CEREBRO))]
+    .filter((d) => !ancestrosDe(dirname(d)).some((a) => existsSync(join(a, '.git'))));
+  const candidatos = [leerJson(configMaquina())?.directorio, ...cercanos, join(homedir(), NOMBRE_CEREBRO)];
   const dir = candidatos.find((d) => d && esCerebro(d));
   if (!dir) throw new Fallo(USO, 'No hay cerebro en esta máquina. Ejecuta /cerebro:iniciar.');
   return dir;
