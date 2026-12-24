@@ -399,10 +399,20 @@ function escribir(ruta, contenido) {
 
 const configurarMaquina = (cambios) => escribir(configMaquina(), `${JSON.stringify({ ...leerJson(configMaquina()), ...cambios })}\n`);
 
+// Un repositorio puede traer enlaces simbólicos que apunten a cualquier archivo del equipo.
+function rutaPropia(dir, ruta) {
+  let actual = dir;
+  for (const parte of ruta.split('/')) {
+    actual = join(actual, parte);
+    if (lstatSync(actual, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Fallo(USO, `${ruta} pasa por un enlace simbólico. Quítalo del cerebro.`);
+  }
+  return actual;
+}
+
 function escribirNuevo(dir, base, extension, contenido) {
   for (let n = 1; ; n++) {
     const ruta = `${base}${n > 1 ? `-${n}` : ''}${extension}`;
-    const destino = join(dir, ruta);
+    const destino = rutaPropia(dir, ruta);
     if (!existsSync(destino)) {
       escribir(destino, contenido);
       return ruta;
@@ -540,7 +550,7 @@ async function conCandado(dir, tarea) {
 }
 
 function escribirIndice(dir) {
-  const ruta = join(dir, 'wiki', 'index.md');
+  const ruta = rutaPropia(dir, 'wiki/index.md');
   const contenido = crearIndice(cargar(dir).paginas);
   if (!existsSync(ruta) || readFileSync(ruta, 'utf8') !== contenido) escribir(ruta, contenido);
 }
@@ -670,7 +680,7 @@ async function guardar(dir, operacion, mensaje, { subir = true } = {}) {
   const ilegibles = textos.filter(([, texto]) => texto === null).length;
   exigirSinSecretos(dir, [...textos.filter(([, texto]) => texto !== null), ['mensaje', entrada]], 'Secretos detectados. No se guardó nada:');
 
-  const rutaLog = join(dir, 'wiki', 'log.md');
+  const rutaLog = rutaPropia(dir, 'wiki/log.md');
   const log = existsSync(rutaLog) ? readFileSync(rutaLog, 'utf8') : '# Historial\n';
   const veces = (texto) => texto.split(/\r?\n/).filter((linea) => linea === entrada).length;
   const confirmadas = veces(ejecutarGit(dir, ['show', 'HEAD:wiki/log.md']).salida);
@@ -703,7 +713,7 @@ function exigirCarpetaApta(dir) {
 function copiarPlantillas(dir) {
   const conPunto = { 'cerebro.json': MARCADOR, gitignore: '.gitignore', gitattributes: '.gitattributes' };
   for (const plantilla of recorrer(PLANTILLAS, true)) {
-    const destino = join(dir, conPunto[plantilla] ?? plantilla);
+    const destino = rutaPropia(dir, conPunto[plantilla] ?? plantilla);
     mkdirSync(dirname(destino), { recursive: true });
     if (!existsSync(destino)) copyFileSync(join(PLANTILLAS, plantilla), destino);
   }
@@ -801,7 +811,7 @@ function comandoBuscar(dir, partes, { n }) {
 function comandoRevisar(dir, _, { cambiadas }) {
   const cerebro = cargar(dir);
   if (cambiadas) {
-    const log = readFileSync(join(dir, 'wiki', 'log.md'), 'utf8');
+    const log = readFileSync(rutaPropia(dir, 'wiki/log.md'), 'utf8');
     const ultima = [...log.matchAll(/^## \[(\d{4}-\d\d-\d\d)\] revisar \|/gm)].map((m) => m[1]).sort().at(-1) ?? '';
     const recientes = cerebro.paginas.filter((p) => !p.actualizado || p.actualizado >= ultima);
     return recientes.map((p) => `${p.ruta} | ${p.titulo} | ${p.tags.join(', ')}`).join('\n') || `Sin cambios desde ${ultima}.`;
